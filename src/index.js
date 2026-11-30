@@ -340,7 +340,7 @@ async function caricaDatasetMimit(forza = false) {
         const descLower = descRaw.toLowerCase();
         if (descLower.includes('gnl') || descLower.includes('lng')) continue;
 
-        const fuelKey = normalizzaCarburante(descRaw);
+        const fuelKey = normalizzaCarburante(descRaw, true);
         if (!['benzina', 'gasolio', 'gpl', 'metano'].includes(fuelKey)) continue;
 
         const prezzo = parseFloat((cols[idxPrezzo] || '').replace(',', '.'));
