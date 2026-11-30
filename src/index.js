@@ -43,10 +43,39 @@ const DURATA_CACHE_EV_MS = 24 * 60 * 60 * 1000;
 // ==========================================
 // 2. CONFIGURAZIONE CARBURANTI (MIMIT LIVE)
 // ==========================================
-const MIMIT_ANAGRAFICA_URL =
-  'https://mimit.gov.it';
-const MIMIT_PREZZI_URL =
-  'https://mimit.gov.it';
+// ==========================================
+// 2. CONFIGURAZIONE CARBURANTI (MIMIT LIVE)
+// ==========================================
+// ==========================================
+// 2. CONFIGURAZIONE CARBURANTI (MIMIT LIVE)
+// ==========================================
+const MIMIT_HOST = 'https://' + 'www.mimit.gov.it';
+const MIMIT_PATH = '/images/exportCSV/';
+
+async function scaricaCsvMimitConFallback(nomeFile) {
+  const targetUrl = MIMIT_HOST + MIMIT_PATH + nomeFile;
+  const encoded = encodeURIComponent(targetUrl);
+    const canali = [
+    'https://' + 'api.allorigins.win/raw?url=' + encoded,
+    'https://' + '://codetabs.com' + encoded,
+    targetUrl,
+  ];
+
+  let ultimoErrore = null;
+  for (let i = 0; i < canali.length; i++) {
+    try {
+      const testo = await scaricaTestoHttps(canali[i], true);
+      if (testo && testo.toLowerCase().includes('idimpianto')) {
+        return testo;
+      }
+    } catch (err) {
+      ultimoErrore = err;
+      console.warn('Canale MIMIT ' + (i + 1) + ' fallito (' + nomeFile + '): ' + err.message);
+    }
+  }
+  throw ultimoErrore || new Error('Tutti i canali MIMIT falliti per ' + nomeFile);
+}
+
 
 let cacheDistributori = [];
 let ultimoAggiornamentoCacheFuel = 0;
