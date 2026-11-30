@@ -8,9 +8,11 @@ app.use(express.json());
 
 const PORT = Number(process.env.PORT) || 3000;
 
+// ==========================================
+// 1. CONFIGURAZIONE COLONNINE EV (PUN)
+// ==========================================
 const PUN_CSV_URL =
- 'https://raw.githubusercontent.com/ondata/rete_ricarica_veicoli_elettrici/main/data/rete_ricarica_veicoli_elettrici.csv';
-
+  'https://githubusercontent.com';
 
 const CODICI_EMIO3 = {
   BEC: { nomeUfficiale: 'Plenitude + Be Charge', ac: 0.65, dc: 0.85 },
@@ -35,25 +37,62 @@ const CODICI_EMIO3 = {
 };
 
 let cacheColonnine = [];
-let ultimoAggiornamentoCache = 0;
-const DURATA_CACHE_MS = 24 * 60 * 60 * 1000;
+let ultimoAggiornamentoCacheEv = 0;
+const DURATA_CACHE_EV_MS = 24 * 60 * 60 * 1000;
 
-function scaricaTestoHttps(url) {
+// ==========================================
+// 2. CONFIGURAZIONE CARBURANTI (MIMIT LIVE)
+// ==========================================
+const MIMIT_ANAGRAFICA_URL =
+  'https://mimit.gov.it';
+const MIMIT_PREZZI_URL =
+  'https://mimit.gov.it';
+
+let cacheDistributori = [];
+let ultimoAggiornamentoCacheFuel = 0;
+let aggiornamentoFuelInCorso = null;
+const DURATA_CACHE_FUEL_MS = 6 * 60 * 60 * 1000;
+
+// ==========================================
+// FUNZIONI DI UTILITÀ CONDIVISE
+// ==========================================
+function scaricaTestoHttps(url, ignoreSsl = false, redirectCount = 0) {
   return new Promise((resolve, reject) => {
-    https
-      .get(url, { family: 4, headers: { 'User-Agent': 'ColonnineEVItaliaApp/1.0' } }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return resolve(scaricaTestoHttps(res.headers.location));
-        }
-        if (res.statusCode !== 200) {
-          return reject(new Error('HTTP status ' + res.statusCode));
-        }
-        let data = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => (data += chunk));
-        res.on('end', () => resolve(data));
-      })
-      .on('error', reject);
+    if (redirectCount > 5) {
+      return reject(new Error('Troppi redirect per ' + url));
+    }
+    const options = {
+      family: 4,
+      rejectUnauthorized: !ignoreSsl,
+      timeout: 25000,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'text/csv,text/plain,*/*',
+      },
+    };
+
+    const req = https.get(url, options, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        const nextUrl = res.headers.location.startsWith('http')
+          ? res.headers.location
+          : new URL(res.headers.location, url).toString();
+        return resolve(scaricaTestoHttps(nextUrl, ignoreSsl, redirectCount + 1));
+      }
+      if (res.statusCode !== 200) {
+        return reject(new Error('HTTP status ' + res.statusCode + ' su ' + url));
+      }
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => (data += chunk));
+      res.on('end', () => resolve(data));
+    });
+
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Timeout download ' + url));
+    });
+    req.on('error', reject);
   });
 }
 
@@ -71,6 +110,242 @@ function calcolaDistanzaKm(lat1, lon1, lat2, lon2) {
   return R * c;
 }
 
+function parseCsvLine(line, sep) {
+  const result = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.at(i);
+    if (ch === '"') {
+      if (inQuotes && line.at(i + 1) === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === sep && !inQuotes) {
+      result.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  result.push(cur.trim());
+  return result;
+}
+
+// ==========================================
+// LOGICA CARBURANTI MIMIT
+// ==========================================
+function normalizzaCarburante(rawFuel) {
+  const f = String(rawFuel || '').toLowerCase().trim();
+  if (f.includes('benzina') || f === 'petrol' || f === 'gasoline') return 'benzina';
+  if (f.includes('gasolio') || f.includes('diesel')) return 'gasolio';
+  if (f.includes('gpl') || f === 'lpg') return 'gpl';
+  if (f.includes('metano') || f.includes('cng')) return 'metano';
+  return f;
+}
+
+function parseDataMimitMs(dtStr) {
+  const m = String(dtStr || '').match(
+    /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?/
+  );
+  if (!m) return 0;
+  const day = parseInt(m[1], 10);
+  const month = parseInt(m[2], 10) - 1;
+  const year = parseInt(m[3], 10);
+  const hour = parseInt(m[4] || '0', 10);
+  const min = parseInt(m[5] || '0', 10);
+  const sec = parseInt(m[6] || '0', 10);
+  return new Date(year, month, day, hour, min, sec).getTime();
+}
+
+async function caricaDatasetMimit(forza = false) {
+  const ora = Date.now();
+  if (
+    !forza &&
+    cacheDistributori.length > 0 &&
+    ora - ultimoAggiornamentoCacheFuel < DURATA_CACHE_FUEL_MS
+  ) {
+    return cacheDistributori;
+  }
+
+  if (aggiornamentoFuelInCorso) {
+    return aggiornamentoFuelInCorso;
+  }
+
+  aggiornamentoFuelInCorso = (async () => {
+    try {
+      console.log('Scaricamento dataset ufficiali MIMIT in corso...');
+      const [anagraficaCsv, prezziCsv] = await Promise.all([
+        scaricaTestoHttps(MIMIT_ANAGRAFICA_URL, true),
+        scaricaTestoHttps(MIMIT_PREZZI_URL, true),
+      ]);
+
+      const anagLines = anagraficaCsv.split(/\r?\n/);
+      let headerIdxA = 0;
+      if (anagLines[0] && !anagLines[0].toLowerCase().includes('idimpianto')) {
+        headerIdxA = 1;
+      }
+      const sepA =
+        (anagLines[headerIdxA] || '').split('|').length >
+        (anagLines[headerIdxA] || '').split(';').length
+          ? '|'
+          : ';';
+      const headersA = parseCsvLine(anagLines[headerIdxA] || '', sepA).map((h) =>
+        h.toLowerCase().trim()
+      );
+
+      const idxIdA = headersA.findIndex((h) => h === 'idimpianto');
+      const idxGestore = headersA.findIndex((h) => h === 'gestore');
+      const idxBandiera = headersA.findIndex((h) => h === 'bandiera');
+      const idxTipoImp = headersA.findIndex((h) => h === 'tipo impianto');
+      const idxNomeImp = headersA.findIndex((h) => h === 'nome impianto');
+      const idxIndirizzo = headersA.findIndex((h) => h === 'indirizzo');
+      const idxComune = headersA.findIndex((h) => h === 'comune');
+      const idxProvincia = headersA.findIndex((h) => h === 'provincia');
+      const idxLatA = headersA.findIndex((h) => h === 'latitudine');
+      const idxLonA = headersA.findIndex((h) => h === 'longitudine');
+
+      if (idxIdA < 0 || idxLatA < 0 || idxLonA < 0) {
+        throw new Error('Header anagrafica MIMIT non riconosciuto');
+      }
+
+      const impiantiMap = new Map();
+      for (let i = headerIdxA + 1; i < anagLines.length; i++) {
+        const line = anagLines[i];
+        if (!line || line.trim().length === 0) continue;
+        const cols = parseCsvLine(line, sepA);
+        const id = parseInt(cols[idxIdA], 10);
+        const lat = parseFloat((cols[idxLatA] || '').replace(',', '.'));
+        const lon = parseFloat((cols[idxLonA] || '').replace(',', '.'));
+        if (isNaN(id) || isNaN(lat) || isNaN(lon)) continue;
+        if (lat < 35 || lat > 48 || lon < 6 || lon > 19) continue;
+
+        const bandiera = (cols[idxBandiera] || '').trim();
+        const gestoreRaw = (cols[idxGestore] || '').trim();
+        const gestore =
+          bandiera && bandiera.toLowerCase() !== 'pompe bianche'
+            ? bandiera
+            : gestoreRaw || bandiera || 'Distributore';
+
+        const addrPart = (cols[idxIndirizzo] || '').trim();
+        const comPart = (cols[idxComune] || '').trim();
+        const provPart = (cols[idxProvincia] || '').trim();
+        const indirizzo = [addrPart, comPart, provPart ? `(${provPart})` : '']
+          .filter(Boolean)
+          .join(' ');
+
+        impiantiMap.set(id, {
+          id,
+          gestore,
+          nome: (cols[idxNomeImp] || '').trim() || gestore,
+          tipoImpianto: (cols[idxTipoImp] || '').trim(),
+          indirizzo,
+          latitudine: lat,
+          longitudine: lon,
+          prezzi: {},
+        });
+      }
+      const prezziLines = prezziCsv.split(/\r?\n/);
+      let headerIdxP = 0;
+      if (prezziLines && !prezziLines.toLowerCase().includes('idimpianto')) {
+        headerIdxP = 1;
+      }
+      const sepP =
+        (prezziLines[headerIdxP] || '').split('|').length >
+        (prezziLines[headerIdxP] || '').split(';').length
+          ? '|'
+          : ';';
+      const headersP = parseCsvLine(prezziLines[headerIdxP] || '', sepP).map((h) =>
+        h.toLowerCase().trim()
+      );
+
+      const idxIdP = headersP.findIndex((h) => h === 'idimpianto');
+      const idxDesc = headersP.findIndex((h) => h === 'desccarburante');
+      const idxPrezzo = headersP.findIndex((h) => h === 'prezzo');
+      const idxSelf = headersP.findIndex((h) => h === 'isself');
+      const idxDtComu = headersP.findIndex((h) => h === 'dtcomu');
+
+      if (idxIdP < 0 || idxDesc < 0 || idxPrezzo < 0) {
+        throw new Error('Header prezzi MIMIT non riconosciuto');
+      }
+
+      const limiteVecchioMs = ora - 30 * 24 * 60 * 60 * 1000;
+
+      for (let i = headerIdxP + 1; i < prezziLines.length; i++) {
+        const line = prezziLines[i];
+        if (!line || line.trim().length === 0) continue;
+        const cols = parseCsvLine(line, sepP);
+        const id = parseInt(cols[idxIdP], 10);
+        const impianto = impiantiMap.get(id);
+        if (!impianto) continue;
+
+        const descRaw = cols[idxDesc] || '';
+        const descLower = descRaw.toLowerCase();
+        if (descLower.includes('gnl') || descLower.includes('lng')) continue;
+
+        const fuelKey = normalizzaCarburante(descRaw);
+        if (!['benzina', 'gasolio', 'gpl', 'metano'].includes(fuelKey)) continue;
+
+        const prezzo = parseFloat((cols[idxPrezzo] || '').replace(',', '.'));
+        if (isNaN(prezzo) || prezzo <= 0.3 || prezzo >= 5.0) continue;
+
+        const isSelf = String(cols[idxSelf] || '').trim() === '1';
+        const dataStr = (cols[idxDtComu] || '').trim();
+        const ts = parseDataMimitMs(dataStr);
+        if (ts > 0 && ts < limiteVecchioMs) continue;
+
+        const attuale = impianto.prezzi[fuelKey];
+        if (!attuale) {
+          impianto.prezzi[fuelKey] = { prezzo, self: isSelf, data: dataStr, ts };
+        } else {
+          if (isSelf && !attuale.self) {
+            impianto.prezzi[fuelKey] = { prezzo, self: isSelf, data: dataStr, ts };
+          } else if (isSelf === attuale.self) {
+            if (ts > attuale.ts || (ts === attuale.ts && prezzo < attuale.prezzo)) {
+              impianto.prezzi[fuelKey] = { prezzo, self: isSelf, data: dataStr, ts };
+            }
+          }
+        }
+      }
+
+      const listaValida = [];
+      for (const imp of impiantiMap.values()) {
+        if (Object.keys(imp.prezzi).length > 0) {
+          listaValida.push(imp);
+        }
+      }
+
+      if (listaValida.length > 1000) {
+        cacheDistributori = listaValida;
+        ultimoAggiornamentoCacheFuel = Date.now();
+        console.log(
+          'Dataset MIMIT aggiornato con successo: ' +
+            cacheDistributori.length +
+            ' distributori attivi'
+        );
+      } else {
+        throw new Error('Troppi pochi distributori estratti dal MIMIT: ' + listaValida.length);
+      }
+
+      return cacheDistributori;
+    } catch (err) {
+      console.error('Errore aggiornamento MIMIT:', err.message);
+      if (cacheDistributori.length > 0) {
+        return cacheDistributori;
+      }
+      throw err;
+    } finally {
+      aggiornamentoFuelInCorso = null;
+    }
+  })();
+
+  return aggiornamentoFuelInCorso;
+}
+// ==========================================
+// LOGICA COLONNINE EV (PUN)
+// ==========================================
 function risolviOperatoreETariffa(evseId, nomeLocation, isFastDc) {
   const strId = String(evseId || '').toUpperCase();
   const parti = strId.split('*');
@@ -103,36 +378,13 @@ function traduciConnettore(rawConn) {
   return 'Tipo 2';
 }
 
-function parseCsvLine(line, sep) {
-  const result = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line.at(i);
-    if (ch === '"') {
-      if (inQuotes && line.at(i + 1) === '"') {
-        cur += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === sep && !inQuotes) {
-      result.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  result.push(cur.trim());
-  return result;
-}
 async function caricaDatasetPun() {
   const ora = Date.now();
-  if (cacheColonnine.length > 0 && ora - ultimoAggiornamentoCache < DURATA_CACHE_MS) {
+  if (cacheColonnine.length > 0 && ora - ultimoAggiornamentoCacheEv < DURATA_CACHE_EV_MS) {
     return cacheColonnine;
   }
 
-  const csvText = await scaricaTestoHttps(PUN_CSV_URL);
+  const csvText = await scaricaTestoHttps(PUN_CSV_URL, false);
   const lines = csvText.split(/\r?\n/);
   if (lines.length < 2) {
     throw new Error('Dataset PUN vuoto');
@@ -233,24 +485,105 @@ async function caricaDatasetPun() {
   }
 
   cacheColonnine = Object.values(stazioniObj);
-  ultimoAggiornamentoCache = ora;
+  ultimoAggiornamentoCacheEv = ora;
   console.log('Dataset PUN caricato in memoria: ' + cacheColonnine.length + ' stazioni uniche');
   return cacheColonnine;
 }
-
+// ==========================================
+// ENDPOINT API
+// ==========================================
 app.get('/', (_req, res) => {
   res.json({
     status: 'ok',
-    message: 'API Colonnine EV Italia (PUN Nazionale) attiva',
+    message: 'API RiforniOK - Carburanti MIMIT & Colonnine EV attiva',
+    distributoriInCache: cacheDistributori.length,
+    ultimoAggiornamentoFuel: ultimoAggiornamentoCacheFuel
+      ? new Date(ultimoAggiornamentoCacheFuel).toISOString()
+      : null,
     colonnineInCache: cacheColonnine.length,
   });
+});
+
+app.get('/api/aggiorna', async (_req, res) => {
+  try {
+    const lista = await caricaDatasetMimit(true);
+    res.json({
+      status: 'ok',
+      distributoriAggiornati: lista.length,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/distributori', async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.latitude || req.query.lat);
+    const lng = parseFloat(req.query.longitude || req.query.lng || req.query.lon);
+    const raggioKm = Math.min(
+      Math.max(parseFloat(req.query.distance || req.query.raggio || req.query.radius || '5') || 5, 1),
+      50
+    );
+    const fuelRichiesto = normalizzaCarburante(req.query.fuel || req.query.carburante || 'benzina');
+    const maxResults = Math.min(Math.max(parseInt(req.query.results || '50', 10) || 50, 1), 200);
+
+    if (isNaN(lat) || isNaN(lng)) {
+      return res.status(400).json({ error: 'Parametri latitude e longitude obbligatori' });
+    }
+
+    const tuttiDistributori = await caricaDatasetMimit(false);
+
+    const risultati = [];
+    for (let i = 0; i < tuttiDistributori.length; i++) {
+      const dist = tuttiDistributori[i];
+      if (Math.abs(dist.latitudine - lat) > 0.6 || Math.abs(dist.longitudine - lng) > 0.8) continue;
+
+      const infoPrezzo = dist.prezzi[fuelRichiesto];
+      if (!infoPrezzo) continue;
+
+      const distKm = calcolaDistanzaKm(lat, lng, dist.latitudine, dist.longitudine);
+      if (distKm <= raggioKm) {
+        risultati.push({
+          gestore: dist.gestore,
+          indirizzo: dist.indirizzo,
+          prezzo: infoPrezzo.prezzo,
+          self: infoPrezzo.self,
+          data: infoPrezzo.data,
+          distanza: distKm.toFixed(2),
+          latitudine: dist.latitudine,
+          longitudine: dist.longitudine,
+          id: dist.id,
+          nome: dist.nome,
+        });
+      }
+    }
+
+    risultati.sort((a, b) => a.prezzo - b.prezzo || parseFloat(a.distanza) - parseFloat(b.distanza));
+
+    const limitati = risultati.slice(0, maxResults).map((item, index) => ({
+      ranking: index + 1,
+      ...item,
+    }));
+
+    res.json(limitati);
+  } catch (err) {
+    console.error('Errore /api/distributori:', err.message);
+    res.status(500).json({
+      error: 'Errore interno durante la ricerca distributori MIMIT',
+      details: err.message,
+    });
+  }
 });
 
 app.get('/api/colonnine', async (req, res) => {
   try {
     const lat = parseFloat(req.query.lat);
     const lng = parseFloat(req.query.lng || req.query.lon);
-    const raggioKm = Math.min(Math.max(parseFloat(req.query.raggio || req.query.radius || '10') || 10, 1), 50);
+    const raggioKm = Math.min(
+      Math.max(parseFloat(req.query.raggio || req.query.radius || '10') || 10, 1),
+      50
+    );
 
     if (isNaN(lat) || isNaN(lng)) {
       return res.status(400).json({ error: 'Parametri lat e lng obbligatori' });
@@ -299,5 +632,8 @@ app.get('/api/colonnine', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log('Server Colonnine EV in ascolto sulla porta ' + PORT);
+  console.log('Server RiforniOK (Carburanti MIMIT + EV) in ascolto sulla porta ' + PORT);
+  caricaDatasetMimit(false).catch((err) =>
+    console.error('Pre-caricamento MIMIT al boot fallito:', err.message)
+  );
 });
