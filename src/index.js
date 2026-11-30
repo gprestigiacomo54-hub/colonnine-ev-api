@@ -206,10 +206,11 @@ async function caricaDatasetMimit(forza = false) {
   aggiornamentoFuelInCorso = (async () => {
     try {
       console.log('Scaricamento dataset ufficiali MIMIT in corso...');
-      const [anagraficaCsv, prezziCsv] = await Promise.all([
-        scaricaTestoHttps(MIMIT_ANAGRAFICA_URL, true),
-        scaricaTestoHttps(MIMIT_PREZZI_URL, true),
+            const [anagraficaCsv, prezziCsv] = await Promise.all([
+        scaricaCsvMimitConFallback('anagrafica_impianti_attivi.csv'),
+        scaricaCsvMimitConFallback('prezzo_alle_8.csv'),
       ]);
+
 
       const anagLines = anagraficaCsv.split(/\r?\n/);
       let headerIdxA = 0;
