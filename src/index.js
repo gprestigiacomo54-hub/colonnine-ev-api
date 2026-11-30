@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const https = require('https');
+const zlib = require('zlib');
 
 const app = express();
 app.use(cors());
@@ -41,41 +42,29 @@ let ultimoAggiornamentoCacheEv = 0;
 const DURATA_CACHE_EV_MS = 24 * 60 * 60 * 1000;
 
 // ==========================================
-// 2. CONFIGURAZIONE CARBURANTI (MIMIT LIVE)
+// 2. CONFIGURAZIONE CARBURANTI (MIMIT DIRETTO)
 // ==========================================
-// ==========================================
-// 2. CONFIGURAZIONE CARBURANTI (MIMIT LIVE)
-// ==========================================
-// ==========================================
-// 2. CONFIGURAZIONE CARBURANTI (MIMIT LIVE)
-// ==========================================
-const MIMIT_HOST = 'https://' + 'www.mimit.gov.it';
 const MIMIT_PATH = '/images/exportCSV/';
 
 async function scaricaCsvMimitConFallback(nomeFile) {
-  const targetUrl = MIMIT_HOST + MIMIT_PATH + nomeFile;
-  const encoded = encodeURIComponent(targetUrl);
-    const canali = [
-    'https://' + 'api.allorigins.win/raw?url=' + encoded,
-    'https://' + '://codetabs.com' + encoded,
-    targetUrl,
+  const urlsDiretti = [
+    'https://' + 'www.mimit.gov.it' + MIMIT_PATH + nomeFile,
+    'https://' + 'mimit.gov.it' + MIMIT_PATH + nomeFile,
   ];
-
   let ultimoErrore = null;
-  for (let i = 0; i < canali.length; i++) {
+  for (let i = 0; i < urlsDiretti.length; i++) {
     try {
-      const testo = await scaricaTestoHttps(canali[i], true);
+      const testo = await scaricaTestoHttps(urlsDiretti[i], true);
       if (testo && testo.toLowerCase().includes('idimpianto')) {
         return testo;
       }
     } catch (err) {
       ultimoErrore = err;
-      console.warn('Canale MIMIT ' + (i + 1) + ' fallito (' + nomeFile + '): ' + err.message);
+      console.warn('Tentativo diretto MIMIT ' + (i + 1) + ' fallito (' + nomeFile + '): ' + err.message);
     }
   }
-  throw ultimoErrore || new Error('Tutti i canali MIMIT falliti per ' + nomeFile);
+  throw ultimoErrore || new Error('Connessione diretta MIMIT fallita per ' + nomeFile);
 }
-
 
 let cacheDistributori = [];
 let ultimoAggiornamentoCacheFuel = 0;
@@ -91,13 +80,15 @@ function scaricaTestoHttps(url, ignoreSsl = false, redirectCount = 0) {
       return reject(new Error('Troppi redirect per ' + url));
     }
     const options = {
-      family: 4,
       rejectUnauthorized: !ignoreSsl,
-      timeout: 25000,
+      timeout: 90000,
       headers: {
         'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Accept: 'text/csv,text/plain,*/*',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'text/csv,text/plain,application/xhtml+xml,*/*;q=0.8',
+        'Accept-Language': 'it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Accept-Encoding': 'gzip, deflate',
+        Connection: 'keep-alive',
       },
     };
 
@@ -111,10 +102,19 @@ function scaricaTestoHttps(url, ignoreSsl = false, redirectCount = 0) {
       if (res.statusCode !== 200) {
         return reject(new Error('HTTP status ' + res.statusCode + ' su ' + url));
       }
-      let data = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => (data += chunk));
-      res.on('end', () => resolve(data));
+
+      let stream = res;
+      const encoding = (res.headers['content-encoding'] || '').toLowerCase();
+      if (encoding === 'gzip') {
+        stream = res.pipe(zlib.createGunzip());
+      } else if (encoding === 'deflate') {
+        stream = res.pipe(zlib.createInflate());
+      }
+
+      const chunks = [];
+      stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      stream.on('error', reject);
     });
 
     req.on('timeout', () => {
@@ -124,6 +124,7 @@ function scaricaTestoHttps(url, ignoreSsl = false, redirectCount = 0) {
     req.on('error', reject);
   });
 }
+
 
 function calcolaDistanzaKm(lat1, lon1, lat2, lon2) {
   const R = 6371;
