@@ -21,11 +21,11 @@ jobs:
           mkdir -p data
           curl -k -L --retry 3 --max-time 60 \
             -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
-            "https://www.mimit.gov.it/images/exportCSV/anagrafica_impianti_attivi.csv"
+            "https://www.mimit.gov.it/images/exportCSV/anagrafica_impianti_attivi.csv\
             -o data/anagrafica_impianti_attivi.csv"
           curl -k -L --retry 3 --max-time 60 \
             -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
-            "https://www.mimit.gov.it/images/exportCSV/anagrafica_impianti_attivi.csv"
+            "https://www.mimit.gov.it/images/exportCSV/anagrafica_impianti_attivi.csv\
             -o data/prezzo_alle_8.csv
 
       - name: Salva i file aggiornati nel repository
