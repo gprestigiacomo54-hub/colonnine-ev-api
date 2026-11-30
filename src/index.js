@@ -167,12 +167,36 @@ function parseCsvLine(line, sep) {
 // ==========================================
 // LOGICA CARBURANTI MIMIT
 // ==========================================
-function normalizzaCarburante(rawFuel) {
+function normalizzaCarburante(rawFuel, soloStandard = false) {
   const f = String(rawFuel || '').toLowerCase().trim();
+  if (soloStandard) {
+    const speciali = [
+      'special',
+      'supreme',
+      'v-power',
+      'vpower',
+      'excellium',
+      'diesel+',
+      'blue',
+      'blu',
+      'hi-q',
+      'hiq',
+      '100',
+      'optima',
+      'evolution',
+      'plus',
+      'alpino',
+      'artico',
+      'hvo',
+    ];
+    for (let i = 0; i < speciali.length; i++) {
+      if (f.includes(speciali.at(i))) return 'speciale';
+    }
+  }
   if (f.includes('benzina') || f === 'petrol' || f === 'gasoline') return 'benzina';
   if (f.includes('gasolio') || f.includes('diesel')) return 'gasolio';
   if (f.includes('gpl') || f === 'lpg') return 'gpl';
-  if (f.includes('metano') || f.includes('cng')) return 'metano';
+  if (f.includes('metano') || f === 'cng') return 'metano';
   return f;
 }
 
