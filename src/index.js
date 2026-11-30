@@ -280,7 +280,7 @@ async function caricaDatasetMimit(forza = false) {
       }
       const prezziLines = prezziCsv.split(/\r?\n/);
       let headerIdxP = 0;
-      if (prezziLines && !prezziLines.toLowerCase().includes('idimpianto')) {
+      if (prezziLines [0] && !prezziLines.toLowerCase().includes('idimpianto')) {
         headerIdxP = 1;
       }
       const sepP =
