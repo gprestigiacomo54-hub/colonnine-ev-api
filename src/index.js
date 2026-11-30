@@ -13,7 +13,7 @@ const PORT = Number(process.env.PORT) || 3000;
 // 1. CONFIGURAZIONE COLONNINE EV (PUN)
 // ==========================================
 const PUN_CSV_URL =
-  'https://githubusercontent.com';
+  'https://raw.githubusercontent.com/ondata/rete_ricarica_veicoli_elettrici/main/data/rete_ricarica_veicoli_elettrici.csv';
 
 const CODICI_EMIO3 = {
   BEC: { nomeUfficiale: 'Plenitude + Be Charge', ac: 0.65, dc: 0.85 },
