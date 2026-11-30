@@ -181,12 +181,12 @@ function parseDataMimitMs(dtStr) {
     /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?/
   );
   if (!m) return 0;
-  const day = parseInt(m[1], 10);
-  const month = parseInt(m[2], 10) - 1;
-  const year = parseInt(m[3], 10);
-  const hour = parseInt(m[4] || '0', 10);
-  const min = parseInt(m[5] || '0', 10);
-  const sec = parseInt(m[6] || '0', 10);
+  const day = parseInt(m.at(1), 10);
+  const month = parseInt(m.at(2), 10) - 1;
+  const year = parseInt(m.at(3), 10);
+  const hour = parseInt(m.at(4) || '0', 10);
+  const min = parseInt(m.at(5) || '0', 10);
+  const sec = parseInt(m.at(6) || '0', 10);
   return new Date(year, month, day, hour, min, sec).getTime();
 }
 
@@ -215,7 +215,7 @@ async function caricaDatasetMimit(forza = false) {
 
       const anagLines = anagraficaCsv.split(/\r?\n/);
       let headerIdxA = 0;
-      if (anagLines[0] && !anagLines[0].toLowerCase().includes('idimpianto')) {
+      if (anagLines.at(0) && !anagLines.at(0).toLowerCase().includes('idimpianto')) {
         headerIdxA = 1;
       }
       const sepA =
@@ -280,7 +280,7 @@ async function caricaDatasetMimit(forza = false) {
       }
       const prezziLines = prezziCsv.split(/\r?\n/);
       let headerIdxP = 0;
-      if (prezziLines [0] && !prezziLines.toLowerCase().includes('idimpianto')) {
+      if (prezziLines.at(0) && !prezziLines.at(0).toLowerCase().includes('idimpianto')) {
         headerIdxP = 1;
       }
       const sepP =
