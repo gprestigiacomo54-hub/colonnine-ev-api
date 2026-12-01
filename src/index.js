@@ -216,13 +216,26 @@ function parseDataMimitMs(dtStr) {
 
 async function caricaDatasetMimit(forza = false) {
   const ora = Date.now();
+
+  const nowRome = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Rome' }));
+  const sogliaMattinaRome = new Date(nowRome);
+  sogliaMattinaRome.setHours(8, 35, 0, 0);
+  const sogliaMattinaUtcMs = sogliaMattinaRome.getTime() + (ora - nowRome.getTime());
+
+  const cacheScadutaPerMattina =
+    nowRome.getTime() >= sogliaMattinaRome.getTime() &&
+    ultimoAggiornamentoCacheFuel > 0 &&
+    ultimoAggiornamentoCacheFuel < sogliaMattinaUtcMs;
+
   if (
     !forza &&
+    !cacheScadutaPerMattina &&
     cacheDistributori.length > 0 &&
     ora - ultimoAggiornamentoCacheFuel < DURATA_CACHE_FUEL_MS
   ) {
     return cacheDistributori;
   }
+
 
   if (aggiornamentoFuelInCorso) {
     return aggiornamentoFuelInCorso;
